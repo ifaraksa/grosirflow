@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+.next/
+out/
+
+# Local SQLite database & backups
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/backups/*.db
+*.db
+*.db-shm
+*.db-wal
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

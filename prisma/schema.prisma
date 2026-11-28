@@ -1,0 +1,539 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// 1. USERS, STORE SETTINGS & SECURITY AUDIT TRAIL
+// ============================================================================
+
+model User {
+  id        Int      @id @default(autoincrement())
+  name      String
+  role      String   @default("CASHIER") // OWNER | CASHIER
+  pinHash   String   @map("pin_hash")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  stockMovements   StockMovement[]
+  stockOpnames     StockOpname[]
+  purchases        Purchase[]
+  purchasePayments PurchasePayment[]
+  cashShifts       CashShift[]
+  sales            Sale[]            @relation("SaleCashier")
+  voidedSales      Sale[]            @relation("SaleVoidedBy")
+  salePayments     SalePayment[]
+  returns          Return[]
+  expenses         Expense[]
+  auditLogs        AuditLog[]        @relation("AuditActor")
+  approvedAudits   AuditLog[]        @relation("AuditApprover")
+
+  @@map("users")
+}
+
+model StoreSetting {
+  id                 Int      @id @default(1)
+  storeName          String   @default("GrosirFlow Mart") @map("store_name")
+  storeAddress       String   @default("Jl. Raya Niaga No. 88, Bandung") @map("store_address")
+  storePhone         String   @default("0812-3456-7890") @map("store_phone")
+  receiptFooter      String   @default("Terima kasih telah berbelanja! / Thank you for shopping with us!") @map("receipt_footer")
+  qrisStaticPayload  String?  @map("qris_static_payload")
+  qrisMode           String   @default("DYNAMIC_OFFLINE") @map("qris_mode") // DYNAMIC_OFFLINE | STATIC
+  qrisAutoComplete   Boolean  @default(false) @map("qris_auto_complete")
+  soundboxEnabled    Boolean  @default(true) @map("soundbox_enabled")
+  bridgeSecretToken  String   @map("bridge_secret_token")
+  expiryWarnDays     Int      @default(60) @map("expiry_warn_days")
+  expiryCriticalDays Int      @default(30) @map("expiry_critical_days")
+  autoBackupDir      String?  @map("auto_backup_dir")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  @@map("store_settings")
+}
+
+model AuditLog {
+  id          Int      @id @default(autoincrement())
+  userId      Int      @map("user_id")
+  approvedBy  Int?     @map("approved_by")
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    Int?     @map("entity_id")
+  detailsJson String?  @map("details_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user     User  @relation("AuditActor", fields: [userId], references: [id])
+  approver User? @relation("AuditApprover", fields: [approvedBy], references: [id])
+
+  @@index([createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// 2. MASTER PRODUCTS, MULTI-UNIT, MULTI-BARCODE & TIERED PRICING
+// ============================================================================
+
+model Category {
+  id           Int      @id @default(autoincrement())
+  name         String   @unique
+  rackLocation String?  @map("rack_location")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  products     Product[]
+  stockOpnames StockOpname[]
+
+  @@map("categories")
+}
+
+model Supplier {
+  id               Int      @id @default(autoincrement())
+  name             String
+  phone            String?
+  whatsapp         String?
+  address          String?
+  defaultTempoDays Int      @default(14) @map("default_tempo_days")
+  notes            String?
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  defaultProducts Product[]
+  purchases       Purchase[]
+  returns         Return[]
+
+  @@map("suppliers")
+}
+
+model Customer {
+  id          Int      @id @default(autoincrement())
+  name        String
+  phone       String?
+  address     String?
+  tier        String   @default("RETAIL") // RETAIL | WARUNG | AGEN
+  creditLimit Int      @default(0) @map("credit_limit")
+  notes       String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  sales   Sale[]
+  returns Return[]
+
+  @@map("customers")
+}
+
+model Product {
+  id                Int      @id @default(autoincrement())
+  sku               String   @unique
+  name              String
+  description       String?
+  categoryId        Int?     @map("category_id")
+  defaultSupplierId Int?     @map("default_supplier_id")
+  productType       String   @default("PACKAGED") @map("product_type") // PACKAGED | WEIGHT
+  baseUnit          String   @default("pcs") @map("base_unit") // pcs | gram | ml
+  minStockBase      Int      @default(0) @map("min_stock_base")
+  rackLocation      String?  @map("rack_location")
+  trackExpiry       Boolean  @default(true) @map("track_expiry")
+  isQuickItem       Boolean  @default(false) @map("is_quick_item")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  category        Category?         @relation(fields: [categoryId], references: [id])
+  defaultSupplier Supplier?         @relation(fields: [defaultSupplierId], references: [id])
+  units           ProductUnit[]
+  batches         StockBatch[]
+  stockMovements  StockMovement[]
+  opnameItems     StockOpnameItem[]
+  purchaseItems   PurchaseItem[]
+  saleItems       SaleItem[]
+  returnItems     ReturnItem[]
+
+  @@index([categoryId])
+  @@index([defaultSupplierId])
+  @@index([isQuickItem, isActive])
+  @@map("products")
+}
+
+model ProductUnit {
+  id               Int     @id @default(autoincrement())
+  productId        Int     @map("product_id")
+  unitName         String  @map("unit_name")
+  conversionToBase Int     @map("conversion_to_base")
+  barcode          String? @unique
+  sellPrice        Int     @map("sell_price")
+  isDefaultSell    Boolean @default(false) @map("is_default_sell")
+  isDefaultBuy     Boolean @default(false) @map("is_default_buy")
+  isRepackUnit     Boolean @default(false) @map("is_repack_unit")
+
+  product       Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  priceTiers    PriceTier[]
+  purchaseItems PurchaseItem[]
+  saleItems     SaleItem[]
+
+  @@index([productId])
+  @@map("product_units")
+}
+
+model PriceTier {
+  id            Int    @id @default(autoincrement())
+  productUnitId Int    @map("product_unit_id")
+  customerTier  String @default("ALL") @map("customer_tier") // ALL | RETAIL | WARUNG | AGEN
+  minQtyBase    Int    @map("min_qty_base")
+  unitPrice     Int    @map("unit_price")
+
+  productUnit ProductUnit @relation(fields: [productUnitId], references: [id], onDelete: Cascade)
+
+  @@index([productUnitId, customerTier, minQtyBase])
+  @@map("price_tiers")
+}
+
+// ============================================================================
+// 3. WAREHOUSE, FEFO BATCHES, STOCK LEDGER & PARTIAL CYCLE COUNTING
+// ============================================================================
+
+model StockBatch {
+  id               Int      @id @default(autoincrement())
+  productId        Int      @map("product_id")
+  purchaseItemId   Int?     @unique @map("purchase_item_id")
+  batchCode        String   @map("batch_code")
+  initialQtyBase   Int      @map("initial_qty_base")
+  remainingQtyBase Int      @map("remaining_qty_base")
+  costPerBaseX1000 Int      @map("cost_per_base_x1000")
+  expiredDate      String?  @map("expired_date")
+  status           String   @default("ACTIVE") // ACTIVE | PROMO | RETURNED | DISPOSED | DEPLETED
+  notes            String?
+  receivedAt       DateTime @default(now()) @map("received_at")
+
+  product         Product         @relation(fields: [productId], references: [id])
+  purchaseItem    PurchaseItem?   @relation(fields: [purchaseItemId], references: [id])
+  stockMovements  StockMovement[]
+  saleItemBatches SaleItemBatch[]
+  returnItems     ReturnItem[]
+
+  @@index([productId, status, expiredDate])
+  @@index([expiredDate, status])
+  @@map("stock_batches")
+}
+
+model StockMovement {
+  id               Int      @id @default(autoincrement())
+  productId        Int      @map("product_id")
+  batchId          Int?     @map("batch_id")
+  movementType     String   @map("movement_type")
+  qtyChangeBase    Int      @map("qty_change_base")
+  balanceAfterBase Int      @map("balance_after_base")
+  referenceType    String?  @map("reference_type")
+  referenceId      Int?     @map("reference_id")
+  notes            String?
+  userId           Int      @map("user_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  product Product     @relation(fields: [productId], references: [id])
+  batch   StockBatch? @relation(fields: [batchId], references: [id])
+  user    User        @relation(fields: [userId], references: [id])
+
+  @@index([productId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
+}
+
+model StockOpname {
+  id          Int       @id @default(autoincrement())
+  opnameCode  String    @unique @map("opname_code")
+  categoryId  Int?      @map("category_id")
+  status      String    @default("DRAFT")
+  notes       String?
+  userId      Int       @map("user_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+
+  category Category?         @relation(fields: [categoryId], references: [id])
+  user     User              @relation(fields: [userId], references: [id])
+  items    StockOpnameItem[]
+
+  @@map("stock_opnames")
+}
+
+model StockOpnameItem {
+  id              Int     @id @default(autoincrement())
+  opnameId        Int     @map("opname_id")
+  productId       Int     @map("product_id")
+  systemQtyBase   Int     @map("system_qty_base")
+  physicalQtyBase Int     @map("physical_qty_base")
+  diffQtyBase     Int     @map("diff_qty_base")
+  notes           String?
+
+  opname  StockOpname @relation(fields: [opnameId], references: [id], onDelete: Cascade)
+  product Product     @relation(fields: [productId], references: [id])
+
+  @@index([opnameId])
+  @@map("stock_opname_items")
+}
+
+// ============================================================================
+// 4. PURCHASING & ACCOUNTS PAYABLE
+// ============================================================================
+
+model Purchase {
+  id            Int      @id @default(autoincrement())
+  invoiceNumber String   @unique @map("invoice_number")
+  supplierId    Int?     @map("supplier_id")
+  purchaseDate  String   @map("purchase_date")
+  dueDate       String?  @map("due_date")
+  totalAmount   Int      @map("total_amount")
+  paidAmount    Int      @default(0) @map("paid_amount")
+  paymentStatus String   @default("PAID") @map("payment_status")
+  notes         String?
+  userId        Int      @map("user_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  supplier Supplier?         @relation(fields: [supplierId], references: [id])
+  user     User              @relation(fields: [userId], references: [id])
+  items    PurchaseItem[]
+  payments PurchasePayment[]
+  returns  Return[]
+
+  @@index([supplierId])
+  @@index([paymentStatus, dueDate])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id            Int     @id @default(autoincrement())
+  purchaseId    Int     @map("purchase_id")
+  productId     Int     @map("product_id")
+  productUnitId Int     @map("product_unit_id")
+  qtyUnitX1000  Int     @map("qty_unit_x1000")
+  qtyBase       Int     @map("qty_base")
+  unitCost      Int     @map("unit_cost")
+  subtotal      Int
+  expiredDate   String? @map("expired_date")
+
+  purchase    Purchase    @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product     Product     @relation(fields: [productId], references: [id])
+  productUnit ProductUnit @relation(fields: [productUnitId], references: [id])
+  stockBatch  StockBatch?
+
+  @@index([purchaseId])
+  @@map("purchase_items")
+}
+
+model PurchasePayment {
+  id         Int      @id @default(autoincrement())
+  purchaseId Int      @map("purchase_id")
+  amount     Int
+  method     String   @default("CASH")
+  paidAt     DateTime @default(now()) @map("paid_at")
+  notes      String?
+  userId     Int      @map("user_id")
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+
+  @@index([purchaseId])
+  @@map("purchase_payments")
+}
+
+// ============================================================================
+// 5. SHIFTS, POS SALES, QRIS SOUNDBOX & ACCOUNTS RECEIVABLE
+// ============================================================================
+
+model CashShift {
+  id           Int       @id @default(autoincrement())
+  userId       Int       @map("user_id")
+  openedAt     DateTime  @default(now()) @map("opened_at")
+  closedAt     DateTime? @map("closed_at")
+  openingCash  Int       @default(0) @map("opening_cash")
+  expectedCash Int?      @map("expected_cash")
+  actualCash   Int?      @map("actual_cash")
+  cashDiff     Int?      @map("cash_diff")
+  totalQris    Int       @default(0) @map("total_qris")
+  totalCredit  Int       @default(0) @map("total_credit")
+  status       String    @default("OPEN")
+  notes        String?
+
+  user         User          @relation(fields: [userId], references: [id])
+  sales        Sale[]
+  salePayments SalePayment[]
+  expenses     Expense[]
+
+  @@index([status, openedAt])
+  @@map("cash_shifts")
+}
+
+model Sale {
+  id             Int      @id @default(autoincrement())
+  invoiceNo      String   @unique @map("invoice_no")
+  shiftId        Int?     @map("shift_id")
+  customerId     Int?     @map("customer_id")
+  userId         Int      @map("user_id")
+  subtotal       Int
+  discountAmount Int      @default(0) @map("discount_amount")
+  totalAmount    Int      @map("total_amount")
+  paidAmount     Int      @default(0) @map("paid_amount")
+  remainingDebt  Int      @default(0) @map("remaining_debt")
+  totalCogs      Int      @default(0) @map("total_cogs")
+  dueDate        String?  @map("due_date")
+  status         String   @default("PAID")
+  voidReason     String?  @map("void_reason")
+  voidedBy       Int?     @map("voided_by")
+  notes          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  shift    CashShift?    @relation(fields: [shiftId], references: [id])
+  customer Customer?     @relation(fields: [customerId], references: [id])
+  user     User          @relation("SaleCashier", fields: [userId], references: [id])
+  voider   User?         @relation("SaleVoidedBy", fields: [voidedBy], references: [id])
+  items    SaleItem[]
+  payments SalePayment[]
+  returns  Return[]
+
+  @@index([createdAt])
+  @@index([status, dueDate])
+  @@index([customerId])
+  @@index([shiftId])
+  @@map("sales")
+}
+
+model SaleItem {
+  id               Int    @id @default(autoincrement())
+  saleId           Int    @map("sale_id")
+  productId        Int    @map("product_id")
+  productUnitId    Int    @map("product_unit_id")
+  unitNameSnapshot String @map("unit_name_snapshot")
+  qtyUnitX1000     Int    @map("qty_unit_x1000")
+  qtyBase          Int    @map("qty_base")
+  unitPrice        Int    @map("unit_price")
+  discountAmount   Int    @default(0) @map("discount_amount")
+  subtotal         Int
+  cogsTotal        Int    @default(0) @map("cogs_total")
+
+  sale        Sale            @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product     Product         @relation(fields: [productId], references: [id])
+  productUnit ProductUnit     @relation(fields: [productUnitId], references: [id])
+  batches     SaleItemBatch[]
+
+  @@index([saleId])
+  @@map("sale_items")
+}
+
+model SaleItemBatch {
+  id               Int @id @default(autoincrement())
+  saleItemId       Int @map("sale_item_id")
+  batchId          Int @map("batch_id")
+  qtyBase          Int @map("qty_base")
+  costPerBaseX1000 Int @map("cost_per_base_x1000")
+
+  saleItem SaleItem   @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  batch    StockBatch @relation(fields: [batchId], references: [id])
+
+  @@index([saleItemId])
+  @@index([batchId])
+  @@map("sale_item_batches")
+}
+
+model QrisInboxLog {
+  id            Int      @id @default(autoincrement())
+  sourceApp     String   @map("source_app")
+  rawText       String   @map("raw_text")
+  parsedAmount  Int      @map("parsed_amount")
+  matchedSaleId Int?     @map("matched_sale_id")
+  status        String   @default("UNMATCHED")
+  receivedAt    DateTime @default(now()) @map("received_at")
+
+  salePayment SalePayment?
+
+  @@index([status, receivedAt])
+  @@map("qris_inbox_logs")
+}
+
+model SalePayment {
+  id           Int      @id @default(autoincrement())
+  saleId       Int      @map("sale_id")
+  shiftId      Int?     @map("shift_id")
+  amount       Int
+  method       String
+  cashReceived Int?     @map("cash_received")
+  cashChange   Int?     @map("cash_change")
+  qrisInboxId  Int?     @unique @map("qris_inbox_id")
+  paidAt       DateTime @default(now()) @map("paid_at")
+  userId       Int      @map("user_id")
+  notes        String?
+
+  sale      Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  shift     CashShift?    @relation(fields: [shiftId], references: [id])
+  qrisInbox QrisInboxLog? @relation(fields: [qrisInboxId], references: [id])
+  user      User          @relation(fields: [userId], references: [id])
+
+  @@index([saleId])
+  @@index([shiftId, method])
+  @@index([paidAt])
+  @@map("sale_payments")
+}
+
+// ============================================================================
+// 6. RETURNS & OPERATING EXPENSES
+// ============================================================================
+
+model Return {
+  id          Int      @id @default(autoincrement())
+  returnType  String   @map("return_type")
+  saleId      Int?     @map("sale_id")
+  purchaseId  Int?     @map("purchase_id")
+  supplierId  Int?     @map("supplier_id")
+  customerId  Int?     @map("customer_id")
+  resolution  String
+  totalAmount Int      @map("total_amount")
+  notes       String?
+  userId      Int      @map("user_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  sale     Sale?        @relation(fields: [saleId], references: [id])
+  purchase Purchase?    @relation(fields: [purchaseId], references: [id])
+  supplier Supplier?    @relation(fields: [supplierId], references: [id])
+  customer Customer?    @relation(fields: [customerId], references: [id])
+  user     User         @relation(fields: [userId], references: [id])
+  items    ReturnItem[]
+
+  @@map("returns")
+}
+
+model ReturnItem {
+  id        Int    @id @default(autoincrement())
+  returnId  Int    @map("return_id")
+  productId Int    @map("product_id")
+  batchId   Int?   @map("batch_id")
+  qtyBase   Int    @map("qty_base")
+  amount    Int
+  condition String @default("GOOD")
+
+  returnRecord Return      @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  product      Product     @relation(fields: [productId], references: [id])
+  batch        StockBatch? @relation(fields: [batchId], references: [id])
+
+  @@index([returnId])
+  @@map("return_items")
+}
+
+model Expense {
+  id            Int      @id @default(autoincrement())
+  category      String
+  description   String
+  amount        Int
+  paymentMethod String   @default("CASH") @map("payment_method")
+  shiftId       Int?     @map("shift_id")
+  expenseDate   String   @map("expense_date")
+  userId        Int      @map("user_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  shift CashShift? @relation(fields: [shiftId], references: [id])
+  user  User       @relation(fields: [userId], references: [id])
+
+  @@index([expenseDate])
+  @@map("expenses")
+}
